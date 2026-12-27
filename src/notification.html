@@ -1,0 +1,139 @@
+<script type="text/javascript">
+  RED.nodes.registerType("teknoir-notification", {
+    category: "Teknoir",
+    color: "#c28285",
+    paletteLabel: "notification",
+    defaults: {
+      name: { value: "" },
+      title: {
+        value: "",
+        required: true,
+        validate: function (v, opt) {
+          var type = $("#node-input-titleType").val() || this.titleType || "str";
+          if (type === "str") {
+            return (typeof v === "string" && v.trim() !== "") || (opt ? "Set a title" : false);
+          }
+          return RED.validators.typedInput("titleType").call(this, v, opt);
+        },
+      },
+      titleType: { value: "str" },
+      message: {
+        value: "payload",
+        validate: RED.validators.typedInput({ typeField: "messageType", allowBlank: true }),
+      },
+      messageType: { value: "msg" },
+      to: {
+        value: "",
+        validate: function (v, opt) {
+          var emails = (v || "").split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+          var ok = emails.every(function (e) { return /^[^\s@,;<>()]+@[^\s@,;<>()]+\.[^\s@,;<>()]+$/.test(e); });
+          return ok || (opt ? "Use email addresses separated by commas" : false);
+        },
+      },
+      link: {
+        value: "",
+        validate: function (v, opt) {
+          var ok = v === "" || v === undefined || (v.charAt(0) === "/" && v.charAt(1) !== "/" && v.charAt(1) !== "\\");
+          return ok || (opt ? "Start with a single /, for example /robots" : false);
+        },
+      },
+      interval: {
+        value: 60,
+        required: true,
+        validate: function (v, opt) {
+          var n = Number(v);
+          var ok = String(v).trim() !== "" && Number.isInteger(n) && n >= 0 && n <= 86400;
+          return ok || (opt ? "Use a whole number from 0 to 86400" : false);
+        },
+      },
+      replace: { value: false },
+    },
+    inputs: 1,
+    outputs: 1,
+    icon: "tn_dark.svg",
+    label: function () {
+      if (this.name) return this.name;
+      if ((this.titleType || "str") === "str" && this.title) return this.title;
+      return "notification";
+    },
+    labelStyle: function () {
+      return this.name ? "node_label_italic" : "";
+    },
+    oneditprepare: function () {
+      $("#node-input-title").typedInput({
+        types: ["str", "msg", "jsonata"],
+        typeField: "#node-input-titleType",
+      });
+      $("#node-input-message").typedInput({
+        types: ["msg", "str", "jsonata"],
+        typeField: "#node-input-messageType",
+      });
+    },
+  });
+</script>
+
+<script type="text/html" data-template-name="teknoir-notification">
+  <div class="form-row">
+    <label for="node-input-name"><i class="fa fa-tag"></i> Name</label>
+    <input type="text" id="node-input-name" placeholder="Name" />
+  </div>
+  <div class="form-row">
+    <label for="node-input-title"><i class="fa fa-header"></i> Title</label>
+    <input type="text" id="node-input-title" style="width: 70%" />
+    <input type="hidden" id="node-input-titleType" />
+  </div>
+  <div class="form-row">
+    <label for="node-input-message"><i class="fa fa-comment-o"></i> Message</label>
+    <input type="text" id="node-input-message" style="width: 70%" />
+    <input type="hidden" id="node-input-messageType" />
+  </div>
+  <div class="form-row">
+    <label for="node-input-to"><i class="fa fa-users"></i> To</label>
+    <input type="text" id="node-input-to" placeholder="Everyone in the teamspace" />
+    <div style="margin-left: 105px; font-size: 0.85em; opacity: 0.7">Email addresses separated by commas. Empty: everyone.</div>
+  </div>
+  <div class="form-row">
+    <label for="node-input-link"><i class="fa fa-link"></i> Link</label>
+    <input type="text" id="node-input-link" placeholder="Teknoir home page" />
+    <div style="margin-left: 105px; font-size: 0.85em; opacity: 0.7">The page a click opens, for example /robots.</div>
+  </div>
+  <div class="form-row">
+    <label for="node-input-interval"><i class="fa fa-clock-o"></i> Interval</label>
+    <input type="number" id="node-input-interval" min="0" max="86400" step="1" style="width: 90px" />
+    <span>seconds</span>
+    <div style="margin-left: 105px; font-size: 0.85em; opacity: 0.7">At most one notification per interval. 0 turns it off.</div>
+  </div>
+  <div class="form-row">
+    <label for="node-input-replace" style="width: auto"><i class="fa fa-refresh"></i> Replace the previous one</label>
+    <input type="checkbox" id="node-input-replace" style="width: auto; margin-left: 8px; vertical-align: top" />
+  </div>
+</script>
+
+<script type="text/html" data-help-name="teknoir-notification">
+  <p>Sends a browser notification to people in your Teknoir teamspace.</p>
+  <p>Add the node, set a title and deploy. Nothing else is needed. By default the text comes from <code>msg.payload</code> and everyone in the teamspace is notified.</p>
+
+  <h3>Inputs</h3>
+  <dl class="message-properties">
+    <dt>payload <span class="property-type">string | number | boolean</span></dt>
+    <dd>The message text, unless you choose another property in the Message field.</dd>
+    <dt class="optional">to <span class="property-type">string | array</span></dt>
+    <dd>Email addresses, as one string with commas or as an array. Used when the To field is empty.</dd>
+    <dt class="optional">link <span class="property-type">string</span></dt>
+    <dd>A path on the Teknoir site, for example <code>/robots</code>. Used when the Link field is empty.</dd>
+  </dl>
+
+  <h3>Outputs</h3>
+  <dl class="message-properties">
+    <dt>notification.recipients <span class="property-type">number</span></dt>
+    <dd>How many people got it. 0 means nobody has notifications turned on.</dd>
+    <dt>notification.truncated <span class="property-type">boolean</span></dt>
+    <dd>True when Teknoir shortened a long title or message.</dd>
+  </dl>
+
+  <h3>Details</h3>
+  <p><b>Interval.</b> After a notification is sent, messages in the next N seconds are dropped without an error. A failed send does not start the interval. 0 turns it off. If Teknoir says there are too many notifications, the node also waits as long as it asks.</p>
+  <p><b>Replace the previous one.</b> A new notification from this node replaces the one before it instead of piling up.</p>
+  <p><b>Errors.</b> A missing title, a message that is not text, a bad address or a bad link stop the message with an error you can catch with a catch node. Nothing is sent.</p>
+  <p>The node works inside a Devstudio in a Teknoir teamspace. It needs no login.</p>
+</script>
