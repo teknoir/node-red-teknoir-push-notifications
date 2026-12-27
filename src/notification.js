@@ -6,6 +6,12 @@ const DEFAULT_URL = "http://backstage-api.teknoir-system.svc.cluster.local/api/d
 const DEFAULT_INTERVAL = 60;
 const MAX_INTERVAL = 86400;
 const MAX_RECIPIENTS = 20;
+const MAX_TITLE = 80;
+const MAX_MESSAGE = 200;
+const MAX_LINK = 200;
+// How long the node waits after a failed call, so a busy flow does not call a
+// service that is down or switched off once per message.
+const FAILURE_PAUSE_MS = 10000;
 const MAX_TIMER_MS = 2 ** 31 - 1;
 const EMAIL = /^[^\s@,;<>()]+@[^\s@,;<>()]+\.[^\s@,;<>()]+$/;
 
@@ -24,13 +30,14 @@ const CLIENT_STATUS = {
   unavailable: "could not send",
 };
 
-function pad(n) {
-  return String(n).padStart(2, "0");
+function clock(ms) {
+  return `${new Date(ms).toISOString().slice(11, 19)} UTC`;
 }
 
-function clock(ms) {
-  const d = new Date(ms);
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+// Teknoir shortens long text and says so, but refuses a large request. One
+// character over the limit is enough for it to do both.
+function clip(text, max) {
+  return Array.from(text.slice(0, 2 * (max + 1))).slice(0, max + 1).join("");
 }
 
 function parseInterval(value) {
@@ -50,7 +57,7 @@ function parseTitle(value) {
   }
   const title = String(value).trim();
   if (!title) throw new InputError("Set a title for the notification.", "no title");
-  return title;
+  return clip(title, MAX_TITLE);
 }
 
 function parseMessage(value) {
@@ -58,8 +65,8 @@ function parseMessage(value) {
   if (!isScalar(value)) {
     throw new InputError("The message is not text. Choose a text property, for example msg.payload.text.");
   }
-  const text = String(value);
-  return text.trim() ? text : undefined;
+  const text = String(value).trim();
+  return text ? clip(text, MAX_MESSAGE) : undefined;
 }
 
 function splitList(value, source) {
@@ -72,20 +79,16 @@ function isUnset(v) {
   return v === undefined || v === null || (typeof v === "string" && v.trim() === "");
 }
 
-// The field wins over msg.to. Nothing set means everyone in the teamspace
-// (returns undefined). A list that was set but holds no address is an error,
-// so an empty lookup never turns into a notification to everyone.
-function parseRecipients(field, msgTo) {
-  let source = "The To field";
-  let raw = field;
-  if (isUnset(raw)) {
-    source = "msg.to";
-    raw = msgTo;
-  }
-  if (isUnset(raw)) return undefined;
+// The field wins over msg.to. Everyone in the teamspace (undefined) is only for
+// an empty field and no msg.to at all. A msg.to that is there but empty, even
+// undefined, is an error: a lookup that finds nobody never notifies everyone.
+function parseRecipients(field, msg) {
+  const fromField = !isUnset(field);
+  if (!fromField && !("to" in msg)) return undefined;
+  const source = fromField ? "The To field" : "msg.to";
 
   const seen = new Set();
-  for (const entry of splitList(raw, source)) {
+  for (const entry of splitList(fromField ? field : msg.to ?? "", source)) {
     const email = entry.trim().toLowerCase();
     if (!email) continue;
     if (!EMAIL.test(email)) throw new InputError(`${source} has an entry that is not an email address.`);
@@ -105,6 +108,8 @@ function parseLink(field, msgLink) {
   if (!link.startsWith("/") || link.startsWith("//") || link.startsWith("/\\")) {
     throw new InputError("The link must be a path on the Teknoir site that starts with a single /, for example /robots.");
   }
+  if (/^\/(api|oauth2)([/?#]|$)/i.test(link)) throw new InputError("The link must open a page, not /api or /oauth2.");
+  if (link.length > MAX_LINK) throw new InputError(`The link is longer than ${MAX_LINK} characters.`);
   return link;
 }
 
@@ -130,7 +135,9 @@ module.exports = function (RED) {
     try {
       return await evaluate(value, type, node, msg);
     } catch (e) {
-      throw new InputError(`The ${what} could not be read: ${e.message}`);
+      // e.message can quote the value it failed on, and errors are logged.
+      const code = /^[A-Z][A-Z0-9_]{1,30}$/.test(e.code) ? ` (${e.code})` : "";
+      throw new InputError(`The ${what} could not be read. Check its property or expression${code}.`);
     }
   }
 
@@ -145,6 +152,7 @@ module.exports = function (RED) {
     let busy = false;
     let holdUntil = 0;
     let holdStatusShown = false;
+    let failurePause = false;
     let holdTimer;
 
     function setStatus(status) {
@@ -170,8 +178,9 @@ module.exports = function (RED) {
       return Date.now() < holdUntil || (interval > 0 && busy);
     }
 
+    // After a failure the red status stays: it says why nothing is sent.
     function holdBack() {
-      if (Date.now() < holdUntil) {
+      if (Date.now() < holdUntil && !failurePause) {
         showHold({ fill: "yellow", shape: "ring", text: `held back until ${clock(holdUntil)}` }, holdUntil);
       }
     }
@@ -184,7 +193,7 @@ module.exports = function (RED) {
       const body = { title: parseTitle(rawTitle) };
       const message = parseMessage(rawMessage);
       if (message) body.message = message;
-      const to = parseRecipients(config.to, msg.to);
+      const to = parseRecipients(config.to, msg);
       if (to) body.to = to;
       const link = parseLink(config.link, msg.link);
       if (link) body.link = link;
@@ -194,51 +203,61 @@ module.exports = function (RED) {
 
     function failed(err) {
       if (err instanceof InputError) return setStatus({ fill: "red", shape: "ring", text: err.statusText });
-      if (err.code === "rate_limited") {
-        holdUntil = Math.max(holdUntil, Date.now() + err.retryAfterSeconds * 1000);
-        const minutes = Math.ceil(err.retryAfterSeconds / 60);
-        return showHold({ fill: "yellow", shape: "ring", text: `too many, try again in ${minutes} min` }, holdUntil);
+      failurePause = err.code !== "rate_limited";
+      if (failurePause) {
+        holdUntil = Math.max(holdUntil, Date.now() + FAILURE_PAUSE_MS);
+        return setStatus({ fill: "red", shape: "ring", text: CLIENT_STATUS[err.code] || "could not send" });
       }
-      setStatus({ fill: "red", shape: "ring", text: CLIENT_STATUS[err.code] || "could not send" });
+      holdUntil = Math.max(holdUntil, Date.now() + err.retryAfterSeconds * 1000);
+      const minutes = Math.ceil((holdUntil - Date.now()) / 60000);
+      showHold({ fill: "yellow", shape: "ring", text: `too many, try again in ${minutes} min` }, holdUntil);
     }
 
-    async function handle(msg, send, done) {
-      let result;
+    async function handle(msg) {
+      const body = await buildRequest(msg);
+      // Checked again here: only a valid message takes the turn, so a bad one
+      // never costs the next one its notification.
+      if (closed || isHeld()) {
+        holdBack();
+        return undefined;
+      }
+      busy = true;
       try {
-        const body = await buildRequest(msg);
-        if (closed) return done();
-        result = await sendNotification({ url: process.env.TEKNOIR_NOTIFY_URL || DEFAULT_URL, body });
-      } catch (err) {
+        return await sendNotification({ url: process.env.TEKNOIR_NOTIFY_URL || DEFAULT_URL, body });
+      } finally {
         busy = false;
-        if (closed) return done();
-        failed(err);
-        return done(err);
       }
-      busy = false;
-      if (closed) return done();
-      if (interval > 0) holdUntil = Date.now() + interval * 1000;
-      setStatus(sentStatus(result.recipients));
-      msg.notification = { recipients: result.recipients, truncated: result.truncated };
-      send(msg);
-      done();
     }
 
-    node.on("input", (msg, send, done) => {
+    node.on("input", async (msg, send, done) => {
       if (isHeld()) {
         holdBack();
         return done();
       }
-      busy = true;
-      handle(msg, send, done)
-        .catch((err) => {
-          busy = false;
-          done(err);
-        });
+      let result;
+      try {
+        result = await handle(msg);
+      } catch (err) {
+        if (closed) return;
+        failed(err);
+        return done(err);
+      }
+      // An answer that arrives after a redeploy belongs to a node that is gone.
+      if (closed) return;
+      if (result) {
+        failurePause = false;
+        if (interval > 0) holdUntil = Math.max(holdUntil, Date.now() + interval * 1000);
+        setStatus(sentStatus(result.recipients));
+        msg.notification = { recipients: result.recipients, truncated: result.truncated };
+        send(msg);
+      }
+      done();
     });
 
     node.on("close", () => {
       closed = true;
       clearTimeout(holdTimer);
+      node.status({});
     });
   }
 

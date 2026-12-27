@@ -21,7 +21,7 @@ Needs Node-RED 4.0 or newer and Node 18 or newer.
 | Message | Up to 200 characters. Default: `msg.payload`. Text, numbers and booleans work. Objects, arrays and buffers are an error. Empty means no message. |
 | To | Email addresses separated by commas, at most 20. Empty means everyone in the teamspace. |
 | Link | A page on the Teknoir site that opens when the notification is clicked, for example `/robots`. Must start with a single `/`. Empty opens the home page. |
-| Interval | Seconds, 0 to 86400. After a notification is sent, messages in the next N seconds are dropped without an error. A failed send does not start the interval. 0 turns it off. Default 60. |
+| Interval | Seconds, 0 to 86400. After a notification is sent, messages in the next N seconds are dropped without an error. 0 turns it off. Default 60. |
 | Replace the previous one | A new notification from this node replaces its earlier one. |
 
 Long titles and messages are shortened by Teknoir, not by the node.
@@ -31,7 +31,7 @@ Long titles and messages are shortened by Teknoir, not by the node.
 In:
 
 - `msg.payload`: the message text, unless you choose another property.
-- `msg.to`: addresses as a string with commas or as an array. Used when the To field is empty. A list that is set but empty is an error, so it never turns into a notification to everyone.
+- `msg.to`: addresses as a string with commas or as an array. Used when the To field is empty. A `msg.to` that is there but empty (`""`, `null`, `undefined`, `[]`) is an error, so a lookup that finds nobody never notifies everyone. Leave it out to notify everyone.
 - `msg.link`: a path such as `/robots`. Used when the Link field is empty.
 
 Out:
@@ -39,7 +39,7 @@ Out:
 - `msg.notification.recipients`: how many people got it. 0 means nobody has notifications turned on.
 - `msg.notification.truncated`: true when Teknoir shortened the text.
 
-Errors go to a catch node. The node status shows what happened ("sent to 3 people", "held back until 14:02:10", "too many, try again in 1 min", "not allowed here", "notifications are off", "could not send", "not valid", "no title"). Nothing is sent when the title, message, addresses or link are not valid. When Teknoir answers "too many", the node also holds back until the time it asks for.
+Errors go to a catch node. The node status shows what happened ("sent to 3 people", "held back until 14:02:10 UTC", "too many, try again in 1 min", "not allowed here", "notifications are off", "could not send", "not valid", "no title"). Nothing is sent when the title, message, addresses or link are not valid. After a failed send the node waits 10 seconds, whatever the interval, and when Teknoir answers "too many" it waits as long as Teknoir asks. Messages that arrive during a wait, or while a notification is being sent, are dropped.
 
 The node never writes the title, the message or an address to the log.
 
@@ -51,7 +51,7 @@ A robot's own Devstudio cannot reach Teknoir's notification service. Send the ev
 2. In the cloud Devstudio, add an `mqtt in` node that subscribes to the same topic.
 3. Connect it to a `teknoir-notification` node. Set the title, or choose a message property for it.
 
-See `examples/notify-when-a-value-is-high.json` for a small flow to import (menu, Import, Examples or paste the file).
+See `examples/notify-when-a-value-is-high.json` for the same flow with an inject and a switch node in place of the `mqtt in` (menu, Import, Examples).
 
 ## Settings
 
@@ -65,5 +65,3 @@ npm test
 ```
 
 The tests start a local HTTP server on 127.0.0.1 and send nothing anywhere else.
-
-To try the node in an editor, go to `./debug` and run `npm install` and `npm start`.

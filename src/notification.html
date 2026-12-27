@@ -7,7 +7,6 @@
       name: { value: "" },
       title: {
         value: "",
-        required: true,
         validate: function (v, opt) {
           var type = $("#node-input-titleType").val() || this.titleType || "str";
           if (type === "str") {
@@ -25,21 +24,26 @@
       to: {
         value: "",
         validate: function (v, opt) {
-          var emails = (v || "").split(",").map(function (s) { return s.trim(); }).filter(Boolean);
-          var ok = emails.every(function (e) { return /^[^\s@,;<>()]+@[^\s@,;<>()]+\.[^\s@,;<>()]+$/.test(e); });
-          return ok || (opt ? "Use email addresses separated by commas" : false);
+          var text = (v || "").trim();
+          if (!text) return true;
+          var emails = text.toLowerCase().split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+          var ok = emails.length > 0 && emails.every(function (e) { return /^[^\s@,;<>()]+@[^\s@,;<>()]+\.[^\s@,;<>()]+$/.test(e); });
+          if (!ok) return opt ? "Use email addresses separated by commas" : false;
+          return new Set(emails).size <= 20 || (opt ? "Use at most 20 addresses" : false);
         },
       },
       link: {
         value: "",
         validate: function (v, opt) {
-          var ok = v === "" || v === undefined || (v.charAt(0) === "/" && v.charAt(1) !== "/" && v.charAt(1) !== "\\");
-          return ok || (opt ? "Start with a single /, for example /robots" : false);
+          var link = (v || "").trim();
+          if (!link) return true;
+          if (!/^\/(?![/\\])/.test(link)) return opt ? "Start with a single /, for example /robots" : false;
+          if (/^\/(api|oauth2)([/?#]|$)/i.test(link)) return opt ? "Link to a page, not /api or /oauth2" : false;
+          return link.length <= 200 || (opt ? "Use at most 200 characters" : false);
         },
       },
       interval: {
         value: 60,
-        required: true,
         validate: function (v, opt) {
           var n = Number(v);
           var ok = String(v).trim() !== "" && Number.isInteger(n) && n >= 0 && n <= 86400;
@@ -104,7 +108,7 @@
     <div style="margin-left: 105px; font-size: 0.85em; opacity: 0.7">At most one notification per interval. 0 turns it off.</div>
   </div>
   <div class="form-row">
-    <label for="node-input-replace" style="width: auto"><i class="fa fa-refresh"></i> Replace the previous one</label>
+    <label for="node-input-replace" style="width: auto" title="A new notification from this node takes the place of its earlier one instead of piling up"><i class="fa fa-refresh"></i> Replace the previous one</label>
     <input type="checkbox" id="node-input-replace" style="width: auto; margin-left: 8px; vertical-align: top" />
   </div>
 </script>
@@ -118,7 +122,7 @@
     <dt>payload <span class="property-type">string | number | boolean</span></dt>
     <dd>The message text, unless you choose another property in the Message field.</dd>
     <dt class="optional">to <span class="property-type">string | array</span></dt>
-    <dd>Email addresses, as one string with commas or as an array. Used when the To field is empty.</dd>
+    <dd>Email addresses, as one string with commas or as an array. Used when the To field is empty. An empty value is an error: leave <code>msg.to</code> out to notify everyone.</dd>
     <dt class="optional">link <span class="property-type">string</span></dt>
     <dd>A path on the Teknoir site, for example <code>/robots</code>. Used when the Link field is empty.</dd>
   </dl>
@@ -132,7 +136,7 @@
   </dl>
 
   <h3>Details</h3>
-  <p><b>Interval.</b> After a notification is sent, messages in the next N seconds are dropped without an error. A failed send does not start the interval. 0 turns it off. If Teknoir says there are too many notifications, the node also waits as long as it asks.</p>
+  <p><b>Interval.</b> After a notification is sent, messages in the next N seconds are dropped without an error. 0 turns it off. After a failed send the node waits 10 seconds instead, and if Teknoir says there are too many notifications, as long as Teknoir asks. Messages that arrive during a wait, or while a notification is being sent, are dropped.</p>
   <p><b>Replace the previous one.</b> A new notification from this node replaces the one before it instead of piling up.</p>
   <p><b>Errors.</b> A missing title, a message that is not text, a bad address or a bad link stop the message with an error you can catch with a catch node. Nothing is sent.</p>
   <p>The node works inside a Devstudio in a Teknoir teamspace. It needs no login.</p>

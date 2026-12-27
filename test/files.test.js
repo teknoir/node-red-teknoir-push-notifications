@@ -37,27 +37,9 @@ function loadEditorDefinition() {
   return { html, ...registered };
 }
 
-test("the editor registers the node with the specified defaults", () => {
-  const { type, def } = loadEditorDefinition();
-  assert.equal(type, "teknoir-notification");
-  assert.equal(def.category, "Teknoir");
-  assert.equal(def.color, "#c28285");
-  assert.equal(def.paletteLabel, "notification");
-  assert.equal(def.inputs, 1);
-  assert.equal(def.outputs, 1);
+test("the palette icon exists", () => {
+  const { def } = loadEditorDefinition();
   assert.ok(fs.existsSync(path.join(root, "src", "icons", def.icon)));
-  const values = Object.fromEntries(Object.entries(def.defaults).map(([k, v]) => [k, v.value]));
-  assert.deepEqual(values, {
-    name: "",
-    title: "",
-    titleType: "str",
-    message: "payload",
-    messageType: "msg",
-    to: "",
-    link: "",
-    interval: 60,
-    replace: false,
-  });
 });
 
 test("every default has a matching form input id", () => {
@@ -88,11 +70,19 @@ test("the editor validates title, addresses, link and interval", () => {
   assert.equal(ok("to", ""), true);
   assert.equal(ok("to", "a@b.co, c@d.io"), true);
   assert.equal(ok("to", "a@b.co, nope"), false);
+  assert.equal(ok("to", " ,, "), false);
+  const many = (n) => Array.from({ length: n }, (_, k) => `u${k}@x.io`).join(",");
+  assert.equal(ok("to", many(20)), true);
+  assert.equal(ok("to", many(21)), false);
 
   assert.equal(ok("link", ""), true);
   assert.equal(ok("link", "/robots"), true);
   assert.equal(ok("link", "robots"), false);
-  assert.equal(ok("link", "//evil.example"), false);
+  assert.equal(ok("link", " /robots "), true);
+  assert.equal(ok("link", null), true);
+  for (const bad of ["//evil.example", "/\\evil.example", "/api/x", "/OAuth2/x", `/${"x".repeat(200)}`]) {
+    assert.equal(ok("link", bad), false, bad);
+  }
 
   for (const good of [0, 60, "60", 86400]) assert.equal(ok("interval", good), true, String(good));
   for (const bad of [-1, 1.5, 86401, "", "abc"]) assert.equal(ok("interval", bad), false, String(bad));

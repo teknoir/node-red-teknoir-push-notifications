@@ -1,35 +1,28 @@
 "use strict";
 
 const DEFAULT_RETRY_SECONDS = 60;
+const MAX_RETRY_SECONDS = 86400;
 
 function fail(code, message, extra) {
   return Object.assign(new Error(message), { code }, extra);
 }
 
 // Retry-After is a number of seconds. A date, a decimal, zero, a negative
-// number or nothing at all falls back to a minute.
+// number or nothing at all falls back to a minute. A day is the most.
 function parseRetryAfter(value) {
   if (typeof value !== "string" || !/^\s*\d+\s*$/.test(value)) {
     return DEFAULT_RETRY_SECONDS;
   }
   const seconds = Number(value);
-  return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : DEFAULT_RETRY_SECONDS;
+  return seconds > 0 ? Math.min(seconds, MAX_RETRY_SECONDS) : DEFAULT_RETRY_SECONDS;
 }
 
-async function readJson(res) {
+function parseJson(text) {
   try {
-    return JSON.parse(await res.text());
+    return JSON.parse(text);
   } catch (e) {
     return undefined;
   }
-}
-
-// error can be {message} or a plain string.
-function errorText(json) {
-  const err = json && json.error;
-  if (typeof err === "string") return err.trim();
-  if (err && typeof err.message === "string") return err.message.trim();
-  return "";
 }
 
 function isCount(n) {
@@ -43,10 +36,10 @@ function parseAccepted(json) {
   return { recipients: json.recipients, truncated: json.truncated };
 }
 
-async function sendNotification({ url, body, timeoutMs = 10000, fetchImpl = fetch }) {
+async function sendNotification({ url, body, timeoutMs = 10000 }) {
   let res;
   try {
-    res = await fetchImpl(url, {
+    res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -72,29 +65,28 @@ async function sendNotification({ url, body, timeoutMs = 10000, fetchImpl = fetc
   }
 }
 
+// The answer's own error text never goes into an error: it could repeat the
+// message or an address, and errors are logged.
 async function handle(res) {
-  if (res.status === 202) return parseAccepted(await readJson(res));
-
-  if (res.status === 429) {
-    const retryAfterSeconds = parseRetryAfter(res.headers.get("retry-after"));
-    await res.text().catch(() => "");
-    throw fail("rate_limited", `Too many notifications. Try again in ${retryAfterSeconds} seconds.`, {
-      retryAfterSeconds,
-    });
+  const text = await res.text();
+  switch (res.status) {
+    case 202:
+      return parseAccepted(parseJson(text));
+    case 400:
+      throw fail("invalid", "Teknoir refused the notification. Check the title, message, addresses and link.");
+    case 403:
+      throw fail("forbidden", "This flow is not allowed to send notifications. Run it in a Devstudio in your Teknoir teamspace.");
+    case 404:
+      throw fail("off", "Notifications are turned off on this platform.");
+    case 413:
+      throw fail("invalid", "The notification is too long.");
+    case 429: {
+      const retryAfterSeconds = parseRetryAfter(res.headers.get("retry-after"));
+      throw fail("rate_limited", `Too many notifications. Try again in ${retryAfterSeconds} seconds.`, { retryAfterSeconds });
+    }
+    default:
+      throw fail("unavailable", "Teknoir could not send the notification right now. Try again later.");
   }
-
-  const json = await readJson(res);
-  if (res.status === 400) {
-    const reason = errorText(json);
-    throw fail("invalid", reason ? `Teknoir refused the notification: ${reason}` : "Teknoir refused the notification.");
-  }
-  if (res.status === 403) {
-    throw fail("forbidden", "This flow is not allowed to send notifications. Run it in a Devstudio in your Teknoir teamspace.");
-  }
-  if (res.status === 404) {
-    throw fail("off", "Notifications are turned off on this platform.");
-  }
-  throw fail("unavailable", "Teknoir could not send the notification right now. Try again later.");
 }
 
-module.exports = { sendNotification, parseRetryAfter, DEFAULT_RETRY_SECONDS };
+module.exports = { sendNotification, parseRetryAfter };

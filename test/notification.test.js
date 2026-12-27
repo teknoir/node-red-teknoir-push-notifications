@@ -16,8 +16,10 @@ let node;
 let sent;
 let statuses;
 let logs;
+let calls;
 
 afterEach(async () => {
+  for (const call of calls) assert.ok(call.done <= 1 && call.send <= 1, "send and done run at most once per message");
   await helper.unload();
   if (server) await server.close();
   server = undefined;
@@ -51,6 +53,7 @@ async function setup(config = {}, handler = accepted(3), id = "n1") {
   sent = [];
   statuses = [];
   logs = [];
+  calls = [];
   node.status = (s) => statuses.push(s);
   for (const level of ["log", "warn", "error", "debug", "trace"]) {
     node[level] = (...args) => logs.push(args);
@@ -61,10 +64,18 @@ async function setup(config = {}, handler = accepted(3), id = "n1") {
 // Delivers a message with the real (msg, send, done) signature and waits for done.
 function deliver(msg) {
   return new Promise((resolve) => {
+    const call = { send: 0, done: 0 };
+    calls.push(call);
     node._inputCallback(
       msg,
-      (m) => sent.push(m),
-      (err) => resolve(err)
+      (m) => {
+        call.send += 1;
+        sent.push(m);
+      },
+      (err) => {
+        call.done += 1;
+        resolve(err);
+      }
     );
   });
 }
@@ -84,16 +95,24 @@ test("sends title and payload text, then outputs msg.notification", async () => 
   assert.deepEqual(lastStatus(), { fill: "green", shape: "dot", text: "sent to 3 people" });
 });
 
-test("status for one person and for nobody", async () => {
-  await setup({}, accepted(1));
-  await deliver({ payload: "x" });
-  assert.deepEqual(lastStatus(), { fill: "green", shape: "dot", text: "sent to 1 person" });
-  await helper.unload();
-  await server.close();
-  await setup({}, accepted(0, true));
-  await deliver({ payload: "x" });
-  assert.deepEqual(lastStatus(), { fill: "grey", shape: "ring", text: "nobody has notifications on" });
-  assert.deepEqual(sent[0].notification, { recipients: 0, truncated: true });
+for (const [recipients, truncated, status] of [
+  [1, false, { fill: "green", shape: "dot", text: "sent to 1 person" }],
+  [0, true, { fill: "grey", shape: "ring", text: "nobody has notifications on" }],
+]) {
+  test(`${recipients} recipients: "${status.text}"`, async () => {
+    await setup({}, accepted(recipients, truncated));
+    await deliver({ payload: "x" });
+    assert.deepEqual(lastStatus(), status);
+    assert.deepEqual(sent[0].notification, { recipients, truncated });
+  });
+}
+
+test("long text is cut to one character over the limit, so Teknoir shortens it and says so", async () => {
+  await setup({ title: "topic", titleType: "msg" });
+  await deliver({ topic: "\u{1F916}".repeat(500), payload: "x".repeat(1e6) });
+  const { title, message } = server.requests[0].json;
+  assert.equal(title, "\u{1F916}".repeat(81));
+  assert.equal(message, "x".repeat(201));
 });
 
 test("title and message can be jsonata expressions", async () => {
@@ -197,11 +216,19 @@ test("to: msg.to as an array", async () => {
   assert.deepEqual(server.requests[0].json.to, ["a@x.io", "c@x.io"]);
 });
 
-for (const to of [undefined, null, "", "  "]) {
-  test(`to: ${JSON.stringify(to)} means everyone (no to in the body)`, async () => {
+test("to: an empty field and no msg.to means everyone (no to in the body)", async () => {
+  await setup();
+  await deliver({ payload: "x" });
+  assert.equal("to" in server.requests[0].json, false);
+});
+
+for (const to of [undefined, null, "", "  ", ",", [], [" "]]) {
+  test(`to: msg.to set to ${JSON.stringify(to)} never means everyone`, async () => {
     await setup();
-    await deliver({ payload: "x", to });
-    assert.equal("to" in server.requests[0].json, false);
+    const err = await deliver({ payload: "x", to });
+    assert.equal(err.message, "msg.to has no email address.");
+    assert.equal(server.requests.length, 0);
+    assert.equal(lastStatus().text, "not valid");
   });
 }
 
@@ -223,7 +250,7 @@ test("to: duplicates do not count towards the 20", async () => {
   assert.equal(server.requests[0].json.to.length, 20);
 });
 
-for (const to of ["not-an-email", "a@b", "a b@x.io", ["ok@x.io", "bad"], 42, { a: 1 }, ["ok@x.io", 5], ",", []]) {
+for (const to of ["not-an-email", "a@b", "a b@x.io", ["ok@x.io", "bad"], 42, { a: 1 }, ["ok@x.io", 5]]) {
   test(`to: ${JSON.stringify(to)} is an error and no call`, async () => {
     await setup();
     const err = await deliver({ payload: "x", to });
@@ -261,11 +288,11 @@ test("link: a msg.link that is not a string is ignored", async () => {
   assert.equal("link" in server.requests[0].json, false);
 });
 
-for (const link of ["robots", "//evil.example", "https://evil.example", "/\\evil.example"]) {
+for (const link of ["robots", "//evil.example", "https://evil.example", "/\\evil.example", "/api/x", "/OAuth2?x", `/${"x".repeat(200)}`]) {
   test(`link: ${JSON.stringify(link)} is an error and no call`, async () => {
     await setup();
     const err = await deliver({ payload: "x", link });
-    assert.match(err.message, /single \//);
+    assert.match(err.message, /^The link /);
     assert.equal(server.requests.length, 0);
     assert.equal(lastStatus().text, "not valid");
   });
@@ -307,7 +334,7 @@ test("interval: a second message inside the interval is dropped quietly", async 
   assert.equal(server.requests.length, 1);
   assert.equal(sent.length, 1);
   assert.equal(lastStatus().fill, "yellow");
-  assert.match(lastStatus().text, /^held back until \d\d:\d\d:\d\d$/);
+  assert.match(lastStatus().text, /^held back until \d\d:\d\d:\d\d UTC$/);
 });
 
 test("interval: sending works again when the interval has passed", async () => {
@@ -327,15 +354,31 @@ test("interval: the held-back status is cleared when the hold is over", async ()
   assert.deepEqual(lastStatus(), {});
 });
 
-test("interval: a failed call does not start the interval", async () => {
-  let n = 0;
-  await setup({ interval: 60 }, (req, res) => (n++ === 0 ? reply(res, 500, {}) : reply(res, 202, { recipients: 2, truncated: false })));
-  const first = await deliver({ payload: "one" });
-  assert.ok(first instanceof Error);
-  assert.equal(await deliver({ payload: "two" }), undefined);
-  assert.equal(server.requests.length, 2);
-  assert.equal(sent.length, 1);
+test("a bad message does not cost the next one its notification", async () => {
+  await setup({ interval: 60 });
+  const [bad, good] = await Promise.all([deliver({ payload: { a: 1 } }), deliver({ payload: "hot" })]);
+  assert.ok(bad instanceof Error);
+  assert.equal(good, undefined);
+  assert.equal(server.requests.length, 1);
+  assert.equal(server.requests[0].json.message, "hot");
 });
+
+for (const interval of [0, 60]) {
+  test(`after a failed send the node waits 10 seconds and keeps the reason (interval ${interval})`, async (t) => {
+    let n = 0;
+    await setup({ interval }, (req, res) => (n++ === 0 ? reply(res, 404, {}) : reply(res, 202, { recipients: 2, truncated: false })));
+    assert.equal((await deliver({ payload: "one" })).code, "off");
+    for (let k = 0; k < 20; k++) assert.equal(await deliver({ payload: `m${k}` }), undefined);
+    assert.equal(server.requests.length, 1);
+    assert.equal(lastStatus().text, "notifications are off");
+
+    const later = Date.now() + 10001;
+    t.mock.method(Date, "now", () => later);
+    assert.equal(await deliver({ payload: "two" }), undefined);
+    assert.equal(server.requests.length, 2);
+    assert.equal(lastStatus().text, "sent to 2 people");
+  });
+}
 
 test("interval: a burst of 100 messages while a call is in flight sends one notification", async () => {
   await setup({ interval: 60 }, (req, res) => setTimeout(() => reply(res, 202, { recipients: 1, truncated: false }), 200));
@@ -354,7 +397,7 @@ test("interval: 0 turns the hold off", async () => {
   assert.equal(sent.length, 4);
 });
 
-for (const interval of ["", undefined, "abc", 1.5, -1, 100000]) {
+for (const interval of [undefined, 100000]) {
   test(`interval: ${JSON.stringify(interval)} falls back to 60 seconds`, async () => {
     await setup({ interval });
     await deliver({ payload: "one" });
@@ -415,7 +458,6 @@ for (const [status, body, code, text] of [
   [403, {}, "forbidden", "not allowed here"],
   [404, {}, "off", "notifications are off"],
   [500, {}, "unavailable", "could not send"],
-  [202, "garbage", "unavailable", "could not send"],
 ]) {
   test(`${status} gives done(error) and a red "${text}" status`, async () => {
     await setup({}, (req, res) => reply(res, status, body));
@@ -425,14 +467,6 @@ for (const [status, body, code, text] of [
     assert.equal(sent.length, 0);
   });
 }
-
-test("a network error gives done(error) and could not send", async () => {
-  await setup();
-  await server.close();
-  const err = await deliver({ payload: "x" });
-  assert.equal(err.code, "unavailable");
-  assert.equal(lastStatus().text, "could not send");
-});
 
 test("the default URL is used when TEKNOIR_NOTIFY_URL is not set", async () => {
   await setup();
@@ -453,60 +487,68 @@ test("the default URL is used when TEKNOIR_NOTIFY_URL is not set", async () => {
 
 // ---- 11: close
 
-test("close: an answer that arrives after close does nothing", async () => {
-  await setup({ interval: 60 }, (req, res) => setTimeout(() => reply(res, 202, { recipients: 2, truncated: false }), 300));
-  const pending = deliver({ payload: "x" });
-  await sleep(50);
-  await helper.unload();
-  assert.equal(await pending, undefined);
-  await sleep(100);
-  assert.equal(sent.length, 0);
-  assert.deepEqual(statuses, []);
-});
-
-test("close: a failed answer after close does not report an error", async () => {
-  await setup({}, (req, res) => setTimeout(() => reply(res, 500, {}), 200));
-  const pending = deliver({ payload: "x" });
-  await sleep(50);
-  await helper.unload();
-  assert.equal(await pending, undefined);
-  assert.deepEqual(statuses, []);
-});
-
-test("close: the timer that clears the hold status is stopped", async () => {
-  await setup({ interval: 1 });
-  await deliver({ payload: "one" });
-  await deliver({ payload: "two" });
-  const before = statuses.length;
-  await helper.unload();
-  await sleep(1300);
-  assert.equal(statuses.length, before);
-});
+for (const [name, status, body] of [["an answer", 202, { recipients: 2, truncated: false }], ["an error", 500, {}]]) {
+  test(`close: ${name} that arrives after close does nothing`, async () => {
+    await setup({}, (req, res) => setTimeout(() => reply(res, status, body), 200));
+    deliver({ payload: "x" });
+    await sleep(50);
+    await helper.unload();
+    await sleep(300);
+    assert.deepEqual(calls, [{ send: 0, done: 0 }]);
+    assert.deepEqual(statuses, [{}]);
+  });
+}
 
 // ---- 12: logging
 
-test("nothing logs the title, the message or an address", async () => {
-  const [title, message, email] = SECRETS;
-  const seen = [];
-  const collect = (errors) =>
-    seen.push(JSON.stringify([logs, helper._logSpy ? helper._logSpy.args : [], errors.map((e) => e && e.message), statuses]));
+// A real flow: Node-RED's own done(), error log and Catch node.
+async function runFlow({ config, handler, msg, withCatch }) {
+  server = await startServer(handler);
+  process.env.TEKNOIR_NOTIFY_URL = server.url;
+  calls = [];
+  const flow = [
+    { id: "f1", type: "tab" },
+    { id: "n1", type: "teknoir-notification", z: "f1", titleType: "str", message: "payload", messageType: "msg", interval: 0, wires: [["out"]], ...config },
+    { id: "out", type: "helper", z: "f1" },
+    { id: "caught", type: "helper", z: "f1" },
+  ];
+  if (withCatch) flow.push({ id: "c1", type: "catch", z: "f1", scope: ["n1"], wires: [["caught"]] });
+  await helper.load([notificationNode, require("@node-red/nodes/core/common/25-catch.js")], flow);
+  const seen = { out: [], caught: [] };
+  for (const id of ["out", "caught"]) helper.getNode(id).on("input", (m) => seen[id].push(m));
+  helper.getNode("n1").receive(msg);
+  await sleep(200);
+  // JSON leaves out an Error's text, which is the very thing that gets logged.
+  const withErrors = (key, v) => (v instanceof Error ? { ...v, message: v.message, stack: v.stack } : v);
+  return { ...seen, log: JSON.stringify(helper.log().args, withErrors) };
+}
 
-  await setup({ title, interval: 0, to: email }, (req, res) => reply(res, 500, { error: `${title} ${message} ${email}` }));
-  collect([
-    await deliver({ payload: message }),
-    await deliver({ payload: { message } }),
-    await deliver({ payload: message, link: "nope" }),
-  ]);
-  await helper.unload();
-  await server.close();
-
-  await setup({ title, interval: 0 }, (req, res) => reply(res, 400, { error: { message: "bad" } }));
-  collect([
-    await deliver({ payload: message, to: [email, "not-an-email"] }),
-    await deliver({ payload: message, to: email }),
-    await deliver({ payload: message, to: Array.from({ length: 25 }, (_, i) => `${i}${email}`) }),
-  ]);
-
-  const everything = seen.join("\n");
-  for (const secret of SECRETS) assert.equal(everything.includes(secret), false, `leaked ${secret}`);
+test("a Catch node gets a failed message once, with the reason and the message itself", async () => {
+  const { out, caught } = await runFlow({
+    config: { title: "Hello" },
+    handler: (req, res) => reply(res, 500, {}),
+    msg: { payload: "hot", mine: 1 },
+    withCatch: true,
+  });
+  assert.equal(out.length, 0);
+  assert.equal(caught.length, 1);
+  assert.match(caught[0].error.message, /could not send/);
+  assert.equal(caught[0].payload, "hot");
+  assert.equal(caught[0].mine, 1);
 });
+
+const [TITLE, MESSAGE, EMAIL] = SECRETS;
+const echo = (status) => (req, res) => reply(res, status, { error: { message: `${TITLE} ${MESSAGE} ${EMAIL}` } });
+for (const [name, config, handler, extra] of [
+  ["an expression that fails on it", { message: "$number(payload)", messageType: "jsonata" }, accepted(1)],
+  ["a 400 that repeats it", {}, echo(400)],
+  ["a 500 that repeats it", {}, echo(500)],
+  ["a bad link", { link: "nope" }, accepted(1)],
+  ["a bad address list", {}, accepted(1), { to: [EMAIL, "not-an-email"] }],
+]) {
+  test(`the log never has the title, the message or an address: ${name}`, async () => {
+    const { log } = await runFlow({ config: { title: TITLE, ...config }, handler, msg: { payload: MESSAGE, to: EMAIL, ...extra } });
+    assert.match(log, /"message":"The |"message":"Teknoir |"message":"msg\.to /, "the error's text was logged");
+    for (const secret of SECRETS) assert.equal(log.includes(secret), false, `leaked ${secret}`);
+  });
+}

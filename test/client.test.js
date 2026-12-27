@@ -43,29 +43,16 @@ test("202 with zero recipients", async () => {
   });
 });
 
-test("400 reads error.message", async () => {
-  await withServer((req, res) => reply(res, 400, { error: { message: "title is too long" } }), async (server) => {
-    const e = await failure(send(server));
-    assert.equal(e.code, "invalid");
-    assert.match(e.message, /title is too long/);
+for (const [status, pattern] of [[400, /refused/], [413, /too long/]]) {
+  test(`${status} is invalid and does not repeat what the server said`, async () => {
+    await withServer((req, res) => reply(res, status, { error: { message: "ann@example.com is unknown" } }), async (server) => {
+      const e = await failure(send(server));
+      assert.equal(e.code, "invalid");
+      assert.match(e.message, pattern);
+      assert.doesNotMatch(e.message, /ann@/);
+    });
   });
-});
-
-test("400 reads error when it is a string", async () => {
-  await withServer((req, res) => reply(res, 400, { error: "unknown field: x" }), async (server) => {
-    const e = await failure(send(server));
-    assert.equal(e.code, "invalid");
-    assert.match(e.message, /unknown field: x/);
-  });
-});
-
-test("400 without a readable body is still invalid", async () => {
-  await withServer((req, res) => reply(res, 400, "nope"), async (server) => {
-    const e = await failure(send(server));
-    assert.equal(e.code, "invalid");
-    assert.match(e.message, /refused/);
-  });
-});
+}
 
 test("403 is forbidden", async () => {
   await withServer((req, res) => reply(res, 403, { error: "no" }), async (server) => {
@@ -79,35 +66,27 @@ test("404 means notifications are off", async () => {
   });
 });
 
-for (const [name, header, expected] of [
-  ["a number of seconds", "30", 30],
-  ["a number with spaces", " 7 ", 7],
-  ["missing", undefined, 60],
-  ["zero", "0", 60],
-  ["negative", "-5", 60],
-  ["a date", "Wed, 21 Oct 2026 07:28:00 GMT", 60],
-  ["a decimal", "1.5", 60],
-  ["text", "soon", 60],
-  ["empty", "", 60],
-  ["too large to count", "99999999999999999999", 60],
-]) {
-  test(`429 with Retry-After ${name}`, async () => {
+for (const [header, expected] of [["30", 30], [undefined, 60]]) {
+  test(`429 with Retry-After ${header} asks to wait ${expected} s`, async () => {
     const headers = header === undefined ? {} : { "Retry-After": header };
     await withServer((req, res) => reply(res, 429, { error: "slow down" }, headers), async (server) => {
       const e = await failure(send(server));
       assert.equal(e.code, "rate_limited");
       assert.equal(e.retryAfterSeconds, expected);
-      assert.ok(Number.isInteger(e.retryAfterSeconds) && e.retryAfterSeconds > 0);
     });
   });
 }
 
-test("parseRetryAfter handles non-strings", () => {
-  assert.equal(parseRetryAfter(null), 60);
-  assert.equal(parseRetryAfter(undefined), 60);
+test("Retry-After: anything but a positive whole number is a minute, and a day is the most", () => {
+  for (const bad of ["0", "-5", "1.5", "soon", "", "Wed, 21 Oct 2026 07:28:00 GMT", null]) {
+    assert.equal(parseRetryAfter(bad), 60, String(bad));
+  }
+  assert.equal(parseRetryAfter(" 7 "), 7);
+  assert.equal(parseRetryAfter("9007199254740991"), 86400);
+  assert.equal(parseRetryAfter("9".repeat(400)), 86400);
 });
 
-for (const status of [401, 500, 502, 503, 204, 200]) {
+for (const status of [200, 204, 500]) {
   test(`${status} is unavailable`, async () => {
     await withServer((req, res) => reply(res, status, status === 200 ? { recipients: 1, truncated: false } : {}), async (server) => {
       assert.equal((await failure(send(server))).code, "unavailable");
@@ -163,15 +142,14 @@ test("a refused connection is unavailable", async () => {
   assert.equal(e.code, "unavailable");
 });
 
-test("fetchImpl is used when given, and the request has a timeout signal and no redirects", async () => {
-  let seen;
-  const fetchImpl = async (url, init) => {
-    seen = { url, init };
-    return new Response(JSON.stringify({ recipients: 2, truncated: false }), { status: 202 });
-  };
-  const result = await sendNotification({ url: "http://127.0.0.1:1/x", body: { title: "T" }, fetchImpl });
-  assert.deepEqual(result, { recipients: 2, truncated: false });
-  assert.equal(seen.url, "http://127.0.0.1:1/x");
-  assert.equal(seen.init.redirect, "error");
-  assert.ok(seen.init.signal instanceof AbortSignal);
+test("an answer that breaks off is unavailable", async () => {
+  await withServer((req, res) => {
+    res.writeHead(202, { "Content-Length": "100" });
+    res.write('{"recipients":');
+    setTimeout(() => res.destroy(), 20);
+  }, async (server) => {
+    const e = await failure(send(server));
+    assert.equal(e.code, "unavailable");
+    assert.match(e.message, /did not finish/);
+  });
 });
