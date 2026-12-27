@@ -1,7 +1,6 @@
 node_modules
-test
+.test-logs
 .DS_Store
 npm-debug.log
 .idea
 .github
-package-lock.json

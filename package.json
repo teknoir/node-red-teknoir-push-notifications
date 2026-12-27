@@ -1,9 +1,9 @@
 {
   "name": "node-red-teknoir-push-notifications",
-  "version": "0.0.1",
-  "description": "A set of nodes to send push-notification from Teknoir Platform",
+  "version": "0.1.0",
+  "description": "Send a browser notification to people in your Teknoir teamspace",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test test/*.test.js"
   },
   "repository": {
     "type": "git",
@@ -17,16 +17,25 @@
     "push-notifications"
   ],
   "node-red": {
+    "version": ">=4.0.0",
     "nodes": {
-      "teknoir-push-notification": "src/notifications.js"
+      "teknoir-notification": "src/notification.js"
     }
   },
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "src",
+    "examples"
+  ],
   "author": "Anders Åslund <anders.aslund@teknoir.ai>",
   "bugs": {
     "url": "https://teknoir.ai"
   },
   "homepage": "https://teknoir.ai",
-  "dependencies": {
-    "node-fetch": "2.6.0"
+  "devDependencies": {
+    "node-red": "4.0.2",
+    "node-red-node-test-helper": "0.3.6"
   }
 }
