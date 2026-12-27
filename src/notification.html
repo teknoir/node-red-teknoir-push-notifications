@@ -26,7 +26,11 @@
         validate: function (v, opt) {
           var type = $("#node-input-toType").val() || this.toType;
           if (type === "all") return true;
-          if (type === "msg") return RED.validators.typedInput({ type: "msg" }).call(this, v, opt);
+          if (type === "msg") {
+            if (/[@,\s]/.test(v || "")) return opt ? "Name a message property, for example to" : false;
+            return RED.validators.typedInput({ type: "msg" }).call(this, v, opt);
+          }
+          if (type !== "str") return opt ? "Choose who gets the notification" : false;
           var text = (v || "").trim();
           var emails = text.toLowerCase().split(",").map(function (s) { return s.trim(); }).filter(Boolean);
           var ok = emails.length > 0 && emails.every(function (e) { return e.length <= 254 && /^[^\s@,;<>()]+@[^\s@,;<>()]+\.[^\s@,;<>()]+$/.test(e); });
@@ -75,6 +79,9 @@
         types: ["msg", "str", "jsonata"],
         typeField: "#node-input-messageType",
       });
+      // A node without a type (a flow written by hand) keeps its addresses: typedInput would start on its first
+      // type, and Done would then save "everyone".
+      if (!$("#node-input-toType").val()) $("#node-input-toType").val("str");
       $("#node-input-to")
         .typedInput({
           types: [
@@ -84,8 +91,9 @@
           ],
           typeField: "#node-input-toType",
         })
-        .on("change", function (event, type) {
-          if (type === "msg" && !$(this).typedInput("value")) $(this).typedInput("value", "to");
+        .on("change", function (event, type, value) {
+          // The two types share one value: addresses are not the name of a property.
+          if (type === "msg" && (!value || /[@,\s]/.test(value))) $(this).typedInput("value", "to");
         });
     },
   });
@@ -110,7 +118,7 @@
     <label for="node-input-to"><i class="fa fa-users"></i> To</label>
     <input type="text" id="node-input-to" style="width: 70%" />
     <input type="hidden" id="node-input-toType" />
-    <div style="margin-left: 105px; font-size: 0.85em; opacity: 0.7">Everyone, or email addresses separated by commas.</div>
+    <div style="margin-left: 105px; font-size: 0.85em; opacity: 0.7">Everyone, addresses separated by commas, or a property such as msg.to.</div>
   </div>
   <div class="form-row">
     <label for="node-input-link"><i class="fa fa-link"></i> Link</label>

@@ -68,6 +68,9 @@ test("the editor validates title, addresses, link and interval", () => {
   assert.equal(ok("title", ""), false);
 
   const str = { toType: "str" };
+  for (const toType of [undefined, "env"]) assert.equal(ok("to", "a@b.co", { toType }), false, "as the runtime does");
+  assert.equal(ok("to", "to", { toType: "msg" }), true);
+  assert.equal(ok("to", "a@b.co", { toType: "msg" }), false);
   assert.equal(ok("to", "", { toType: "all" }), true);
   assert.equal(ok("to", "a@b.co, c@d.io", str), true);
   for (const bad of ["", " ,, ", "a@b.co, nope", `${"a".repeat(250)}@b.co`]) assert.equal(ok("to", bad, str), false, bad);

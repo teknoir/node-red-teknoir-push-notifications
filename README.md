@@ -16,7 +16,7 @@ Needs Node-RED 4.0 or newer and Node 18 or newer.
 
 | Field | What it does |
 |---|---|
-| Name | Optional. Shown under the node. |
+| Name | Optional. Shown on the node. |
 | Title | Required, up to 80 characters. A text, a message property or a JSONata expression. |
 | Message | Up to 200 characters. Default: `msg.payload`. Text, numbers and booleans work. Objects, arrays and buffers are an error. Empty means no message. |
 | To | **Everyone in the teamspace** (default), **Addresses** (email addresses separated by commas, at most 20), or a message property such as `msg.to`. |
