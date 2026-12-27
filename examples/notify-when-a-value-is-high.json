@@ -48,6 +48,7 @@
     "message": "payload",
     "messageType": "msg",
     "to": "",
+    "toType": "all",
     "link": "",
     "interval": 60,
     "replace": false,

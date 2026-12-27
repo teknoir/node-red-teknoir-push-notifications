@@ -24,14 +24,17 @@
       to: {
         value: "",
         validate: function (v, opt) {
+          var type = $("#node-input-toType").val() || this.toType;
+          if (type === "all") return true;
+          if (type === "msg") return RED.validators.typedInput({ type: "msg" }).call(this, v, opt);
           var text = (v || "").trim();
-          if (!text) return true;
           var emails = text.toLowerCase().split(",").map(function (s) { return s.trim(); }).filter(Boolean);
-          var ok = emails.length > 0 && emails.every(function (e) { return /^[^\s@,;<>()]+@[^\s@,;<>()]+\.[^\s@,;<>()]+$/.test(e); });
+          var ok = emails.length > 0 && emails.every(function (e) { return e.length <= 254 && /^[^\s@,;<>()]+@[^\s@,;<>()]+\.[^\s@,;<>()]+$/.test(e); });
           if (!ok) return opt ? "Use email addresses separated by commas" : false;
           return new Set(emails).size <= 20 || (opt ? "Use at most 20 addresses" : false);
         },
       },
+      toType: { value: "all" },
       link: {
         value: "",
         validate: function (v, opt) {
@@ -72,6 +75,18 @@
         types: ["msg", "str", "jsonata"],
         typeField: "#node-input-messageType",
       });
+      $("#node-input-to")
+        .typedInput({
+          types: [
+            { value: "all", label: "Everyone in the teamspace", hasValue: false },
+            { value: "str", label: "Addresses", icon: "fa fa-envelope-o" },
+            "msg",
+          ],
+          typeField: "#node-input-toType",
+        })
+        .on("change", function (event, type) {
+          if (type === "msg" && !$(this).typedInput("value")) $(this).typedInput("value", "to");
+        });
     },
   });
 </script>
@@ -93,8 +108,9 @@
   </div>
   <div class="form-row">
     <label for="node-input-to"><i class="fa fa-users"></i> To</label>
-    <input type="text" id="node-input-to" placeholder="Everyone in the teamspace" />
-    <div style="margin-left: 105px; font-size: 0.85em; opacity: 0.7">Email addresses separated by commas. Empty: everyone.</div>
+    <input type="text" id="node-input-to" style="width: 70%" />
+    <input type="hidden" id="node-input-toType" />
+    <div style="margin-left: 105px; font-size: 0.85em; opacity: 0.7">Everyone, or email addresses separated by commas.</div>
   </div>
   <div class="form-row">
     <label for="node-input-link"><i class="fa fa-link"></i> Link</label>
@@ -122,7 +138,7 @@
     <dt>payload <span class="property-type">string | number | boolean</span></dt>
     <dd>The message text, unless you choose another property in the Message field.</dd>
     <dt class="optional">to <span class="property-type">string | array</span></dt>
-    <dd>Email addresses, as one string with commas or as an array. Used when the To field is empty. An empty value is an error: leave <code>msg.to</code> out to notify everyone.</dd>
+    <dd>Email addresses, as one string with commas or as an array. Used when To is set to <code>msg.</code> A missing or empty value is an error; it never means everyone.</dd>
     <dt class="optional">link <span class="property-type">string</span></dt>
     <dd>A path on the Teknoir site, for example <code>/robots</code>. Used when the Link field is empty.</dd>
   </dl>

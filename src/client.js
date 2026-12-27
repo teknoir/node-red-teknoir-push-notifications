@@ -56,19 +56,18 @@ async function sendNotification({ url, body, timeoutMs = 10000 }) {
     );
   }
 
+  let text;
   try {
-    return await handle(res);
+    text = await res.text();
   } catch (e) {
-    if (e.code) throw e;
-    // The body stalled or broke after the headers arrived.
     throw fail("unavailable", "Teknoir did not finish its answer. Try again later.");
   }
+  return handle(res, text);
 }
 
 // The answer's own error text never goes into an error: it could repeat the
 // message or an address, and errors are logged.
-async function handle(res) {
-  const text = await res.text();
+function handle(res, text) {
   switch (res.status) {
     case 202:
       return parseAccepted(parseJson(text));

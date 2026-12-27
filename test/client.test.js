@@ -142,14 +142,16 @@ test("a refused connection is unavailable", async () => {
   assert.equal(e.code, "unavailable");
 });
 
-test("an answer that breaks off is unavailable", async () => {
-  await withServer((req, res) => {
-    res.writeHead(202, { "Content-Length": "100" });
-    res.write('{"recipients":');
-    setTimeout(() => res.destroy(), 20);
-  }, async (server) => {
-    const e = await failure(send(server));
-    assert.equal(e.code, "unavailable");
-    assert.match(e.message, /did not finish/);
+for (const [name, finish] of [["breaks off", (res) => setTimeout(() => res.destroy(), 20)], ["stalls", () => {}]]) {
+  test(`an answer that ${name} after the headers is unavailable`, async () => {
+    await withServer((req, res) => {
+      res.writeHead(202, { "Content-Length": "100" });
+      res.write('{"recipients":');
+      finish(res);
+    }, async (server) => {
+      const e = await failure(send(server, { timeoutMs: 200 }));
+      assert.equal(e.code, "unavailable");
+      assert.match(e.message, /did not finish/);
+    });
   });
-});
+}

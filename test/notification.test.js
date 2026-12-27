@@ -41,6 +41,7 @@ async function setup(config = {}, handler = accepted(3), id = "n1") {
       message: "payload",
       messageType: "msg",
       to: "",
+      toType: "all",
       link: "",
       interval: 60,
       replace: false,
@@ -156,6 +157,16 @@ for (const [name, config, msg] of [
   });
 }
 
+test("a node whose title or message is missing from the flow never sends the word undefined", async () => {
+  await setup({ title: undefined });
+  assert.equal((await deliver({ payload: "x" })).message, "Set a title for the notification.");
+  await helper.unload();
+  await server.close();
+  await setup({ message: undefined, messageType: "str" });
+  assert.equal(await deliver({ payload: "x" }), undefined);
+  assert.deepEqual(server.requests[0].json, { title: "Hello" });
+});
+
 // ---- 3: message
 
 for (const [value, text] of [
@@ -198,74 +209,74 @@ test("a message field set to nothing sends without a message", async () => {
 
 // ---- 4: to
 
-test("to: the field wins, is trimmed, lower-cased and de-duplicated", async () => {
-  await setup({ to: " Ann@Example.com, bob@example.com ,,ann@example.com " });
+test("to: everyone sends no to, whatever msg.to says", async () => {
+  await setup({ interval: 0 });
+  await deliver({ payload: "x" });
+  await deliver({ payload: "x", to: "ann@example.com" });
+  assert.deepEqual(server.requests.map((q) => "to" in q.json), [false, false]);
+});
+
+test("to: addresses are trimmed, lower-cased and de-duplicated, and msg.to is ignored", async () => {
+  await setup({ toType: "str", to: " Ann@Example.com, bob@example.com ,,ann@example.com " });
   await deliver({ payload: "x", to: "other@example.com" });
   assert.deepEqual(server.requests[0].json.to, ["ann@example.com", "bob@example.com"]);
 });
 
-test("to: msg.to as a comma-separated string", async () => {
-  await setup();
-  await deliver({ payload: "x", to: "A@x.io, b@x.io" });
-  assert.deepEqual(server.requests[0].json.to, ["a@x.io", "b@x.io"]);
-});
+for (const [name, to] of [["a string with commas", "A@x.io, b@x.io, a@x.io"], ["an array", ["A@x.io", " ", "a@x.io", "b@x.io"]]]) {
+  test(`to: a message property that is ${name}`, async () => {
+    await setup({ toType: "msg", to: "who.list" });
+    await deliver({ payload: "x", who: { list: to } });
+    assert.deepEqual(server.requests[0].json.to, ["a@x.io", "b@x.io"]);
+  });
+}
 
-test("to: msg.to as an array", async () => {
-  await setup();
-  await deliver({ payload: "x", to: ["A@x.io", " ", "a@x.io", "c@x.io"] });
-  assert.deepEqual(server.requests[0].json.to, ["a@x.io", "c@x.io"]);
-});
-
-test("to: an empty field and no msg.to means everyone (no to in the body)", async () => {
-  await setup();
-  await deliver({ payload: "x" });
-  assert.equal("to" in server.requests[0].json, false);
-});
-
-for (const to of [undefined, null, "", "  ", ",", [], [" "]]) {
-  test(`to: msg.to set to ${JSON.stringify(to)} never means everyone`, async () => {
-    await setup();
-    const err = await deliver({ payload: "x", to });
+for (const [name, msg] of [
+  ["missing", {}],
+  ...[undefined, null, "", "  ", ",", [], [" "]].map((to) => [JSON.stringify(to) ?? "undefined", { to }]),
+]) {
+  test(`to: msg.to that is ${name} never means everyone`, async () => {
+    await setup({ toType: "msg", to: "to" });
+    const err = await deliver({ payload: "x", ...msg });
     assert.equal(err.message, "msg.to has no email address.");
     assert.equal(server.requests.length, 0);
     assert.equal(lastStatus().text, "not valid");
   });
 }
 
-test("to: exactly 20 addresses is fine, 21 is an error and no call", async () => {
-  const list = (n) => Array.from({ length: n }, (_, i) => `u${i}@x.io`);
-  await setup({ interval: 0 });
-  assert.equal(await deliver({ payload: "x", to: list(20) }), undefined);
-  const err = await deliver({ payload: "x", to: list(21) });
-  assert.match(err.message, /21 addresses/);
-  assert.match(err.message, /At most 20/);
-  assert.equal(server.requests.length, 1);
-  assert.equal(lastStatus().text, "not valid");
-});
-
-test("to: duplicates do not count towards the 20", async () => {
-  await setup();
-  const to = Array.from({ length: 30 }, (_, i) => `u${i % 20}@x.io`);
-  assert.equal(await deliver({ payload: "x", to }), undefined);
-  assert.equal(server.requests[0].json.to.length, 20);
-});
-
-for (const to of ["not-an-email", "a@b", "a b@x.io", ["ok@x.io", "bad"], 42, { a: 1 }, ["ok@x.io", 5]]) {
-  test(`to: ${JSON.stringify(to)} is an error and no call`, async () => {
-    await setup();
-    const err = await deliver({ payload: "x", to });
-    assert.ok(err instanceof Error);
-    assert.match(err.message, /msg\.to/);
+for (const [config, pattern] of [
+  [{ toType: "str", to: "" }, /The To field has no email address/],
+  [{ toType: "str", to: "nobody" }, /The To field has an entry/],
+  [{ toType: undefined }, /Choose who gets/],
+]) {
+  test(`to: ${JSON.stringify(config)} is an error and no call`, async () => {
+    await setup(config);
+    assert.match((await deliver({ payload: "x" })).message, pattern);
     assert.equal(server.requests.length, 0);
-    assert.equal(lastStatus().text, "not valid");
   });
 }
 
-test("to: a bad address in the field is an error that names the field", async () => {
-  await setup({ to: "nobody" });
-  const err = await deliver({ payload: "x" });
-  assert.match(err.message, /The To field/);
-  assert.equal(server.requests.length, 0);
+for (const to of ["not-an-email", "a@b", "a b@x.io", ["ok@x.io", "bad"], 42, { a: 1 }, ["ok@x.io", 5]]) {
+  test(`to: ${JSON.stringify(to)} is an error and no call`, async () => {
+    await setup({ toType: "msg", to: "to" });
+    assert.match((await deliver({ payload: "x", to })).message, /^msg\.to /);
+    assert.equal(server.requests.length, 0);
+  });
+}
+
+test("to: at most 20 different addresses", async () => {
+  const list = (n) => Array.from({ length: n }, (_, i) => `u${i % 21}@x.io`);
+  await setup({ toType: "msg", to: "to", interval: 0 });
+  assert.match((await deliver({ payload: "x", to: list(21) })).message, /21 addresses. At most 20/);
+  assert.equal(await deliver({ payload: "x", to: [...list(20), ...list(20)] }), undefined);
+  assert.equal(server.requests.length, 1);
+  assert.equal(server.requests[0].json.to.length, 20);
+});
+
+test("to: a huge address is refused at once", async () => {
+  await setup({ toType: "msg", to: "to" });
+  const started = Date.now();
+  assert.ok((await deliver({ payload: "x", to: `a@${".".repeat(200000)}@` })) instanceof Error);
+  assert.ok(Date.now() - started < 500);
 });
 
 // ---- 5: link
@@ -300,22 +311,21 @@ for (const link of ["robots", "//evil.example", "https://evil.example", "/\\evil
 
 // ---- 6: replace
 
-test("replace: the tag comes from the node id, cleaned, at most 40 characters", async () => {
-  await setup({ replace: true }, accepted(1), "Ab.cd_12-x");
-  await deliver({ payload: "x" });
-  assert.equal(server.requests[0].json.tag, "node-bcd12-x");
-});
-
-test("replace: a long id is cut to 40 characters and the tag is stable", async () => {
-  const id = "a1b2c3d4e5f6".repeat(6);
-  await setup({ replace: true, interval: 0 }, accepted(1), id);
-  await deliver({ payload: "x" });
-  await deliver({ payload: "y" });
-  const [a, b] = server.requests.map((r) => r.json.tag);
-  assert.equal(a.length, 40);
-  assert.equal(a, b);
-  assert.match(a, /^[a-z0-9-]{1,40}$/);
-  assert.ok(a.startsWith("node-a1b2c3d4"));
+test("replace: the tag is the same every time, and its own for nodes deep inside subflows", async () => {
+  const parent = `${"a1b2c3d4e5f60718"}-${"0918273645546372"}`;
+  const tags = [];
+  for (const id of [`${parent}-1111111111111111`, `${parent}-1111111111111112`]) {
+    await setup({ replace: true, interval: 0 }, accepted(1), id);
+    await deliver({ payload: "x" });
+    await deliver({ payload: "y" });
+    const [a, b] = server.requests.map((q) => q.json.tag);
+    assert.match(a, /^node-[0-9a-f]{32}$/);
+    assert.equal(a, b);
+    tags.push(a);
+    await helper.unload();
+    await server.close();
+  }
+  assert.notEqual(tags[0], tags[1]);
 });
 
 test("replace off: no tag", async () => {
@@ -415,41 +425,51 @@ test("interval: a number kept as text works", async () => {
 
 // ---- 9: 429
 
-test("429: error, yellow status in minutes rounded up, and a hold until Retry-After has passed", async () => {
-  let n = 0;
-  await setup({ interval: 0 }, (req, res) =>
-    n++ === 0 ? reply(res, 429, { error: "slow" }, { "Retry-After": "1" }) : reply(res, 202, { recipients: 1, truncated: false })
-  );
-  const err = await deliver({ payload: "one" });
-  assert.equal(err.code, "rate_limited");
-  assert.deepEqual(lastStatus(), { fill: "yellow", shape: "ring", text: "too many, try again in 1 min" });
+for (const interval of [0, 5]) {
+  test(`429: the reason stays until Retry-After has passed, then sending works (interval ${interval})`, async (t) => {
+    let n = 0;
+    await setup({ interval }, (req, res) =>
+      n++ === 0 ? reply(res, 429, { error: "slow" }, { "Retry-After": "90" }) : reply(res, 202, { recipients: 1, truncated: false })
+    );
+    const start = Date.UTC(2026, 0, 1, 12, 0, 0);
+    let now = start;
+    t.mock.method(Date, "now", () => now);
 
-  assert.equal(await deliver({ payload: "two" }), undefined);
-  assert.equal(server.requests.length, 1);
-  assert.match(lastStatus().text, /^held back until/);
+    const err = await deliver({ payload: "one" });
+    assert.equal(err.code, "rate_limited");
+    const reason = { fill: "yellow", shape: "ring", text: "too many, held back until 12:01:30 UTC" };
+    assert.deepEqual(lastStatus(), reason);
 
-  await sleep(1300);
-  assert.deepEqual(lastStatus(), {});
-  assert.equal(await deliver({ payload: "three" }), undefined);
-  assert.equal(server.requests.length, 2);
-  assert.equal(sent.length, 1);
-});
+    now = start + 89999;
+    assert.equal(await deliver({ payload: "two" }), undefined);
+    assert.equal(server.requests.length, 1);
+    assert.deepEqual(lastStatus(), reason);
 
-test("429: 61 seconds shows 2 min, and the hold also applies with an interval", async () => {
-  await setup({ interval: 5 }, (req, res) => reply(res, 429, {}, { "Retry-After": "61" }));
-  await deliver({ payload: "one" });
-  assert.equal(lastStatus().text, "too many, try again in 2 min");
-  await deliver({ payload: "two" });
-  assert.equal(server.requests.length, 1);
-});
+    now = start + 90000;
+    assert.equal(await deliver({ payload: "three" }), undefined);
+    assert.equal(server.requests.length, 2);
+    assert.equal(sent.length, 1);
+  });
+}
 
-test("429: no Retry-After holds for a minute", async () => {
-  await setup({ interval: 0 }, (req, res) => reply(res, 429, {}));
-  await deliver({ payload: "one" });
-  assert.equal(lastStatus().text, "too many, try again in 1 min");
-  await deliver({ payload: "two" });
-  assert.equal(server.requests.length, 1);
-});
+// With interval 0 several calls run at once, and their answers can disagree.
+for (const [name, first, second, held, text] of [
+  ["a success after a failure ends the pause", [500], [202, { recipients: 1, truncated: false }], false, "sent to 1 person"],
+  ["a failure after a 429 keeps the 429's reason", [429, {}, { "Retry-After": "300" }], [500], true, /^too many, held back until/],
+  ["a success after a 429 does not end the wait", [429, {}, { "Retry-After": "300" }], [202, { recipients: 1, truncated: false }], true, /^too many, held back until/],
+]) {
+  test(`two calls at once: ${name}`, async () => {
+    let n = 0;
+    await setup({ interval: 0 }, (req, res) => {
+      const [status, body = {}, headers] = [first, second][n] || [202, { recipients: 1, truncated: false }];
+      setTimeout(() => reply(res, status, body, headers), 60 * ++n);
+    });
+    await Promise.all([deliver({ payload: "a" }), deliver({ payload: "b" })]);
+    assert.match(lastStatus().text, new RegExp(text));
+    await deliver({ payload: "c" });
+    assert.equal(server.requests.length, held ? 2 : 3);
+  });
+}
 
 // ---- 10: other errors
 
@@ -508,7 +528,7 @@ async function runFlow({ config, handler, msg, withCatch }) {
   calls = [];
   const flow = [
     { id: "f1", type: "tab" },
-    { id: "n1", type: "teknoir-notification", z: "f1", titleType: "str", message: "payload", messageType: "msg", interval: 0, wires: [["out"]], ...config },
+    { id: "n1", type: "teknoir-notification", z: "f1", titleType: "str", message: "payload", messageType: "msg", to: "to", toType: "msg", interval: 0, wires: [["out"]], ...config },
     { id: "out", type: "helper", z: "f1" },
     { id: "caught", type: "helper", z: "f1" },
   ];
@@ -525,7 +545,7 @@ async function runFlow({ config, handler, msg, withCatch }) {
 
 test("a Catch node gets a failed message once, with the reason and the message itself", async () => {
   const { out, caught } = await runFlow({
-    config: { title: "Hello" },
+    config: { title: "Hello", toType: "all" },
     handler: (req, res) => reply(res, 500, {}),
     msg: { payload: "hot", mine: 1 },
     withCatch: true,
@@ -535,6 +555,23 @@ test("a Catch node gets a failed message once, with the reason and the message i
   assert.match(caught[0].error.message, /could not send/);
   assert.equal(caught[0].payload, "hot");
   assert.equal(caught[0].mine, 1);
+});
+
+test("a Change node whose lookup finds nobody deletes msg.to, and nobody is notified", async () => {
+  server = await startServer(accepted(9));
+  process.env.TEKNOIR_NOTIFY_URL = server.url;
+  calls = [];
+  await helper.load([notificationNode, require("@node-red/nodes/core/function/15-change.js")], [
+    { id: "f1", type: "tab" },
+    { id: "ch", type: "change", z: "f1", rules: [{ t: "set", p: "to", pt: "msg", to: "payload.emails", tot: "jsonata" }], wires: [["n1"]] },
+    { id: "n1", type: "teknoir-notification", z: "f1", title: "Hello", titleType: "str", message: "", messageType: "msg", to: "to", toType: "msg", interval: 0, wires: [[]] },
+  ]);
+  const errors = [];
+  helper.getNode("n1").error = (e) => errors.push(e.message);
+  helper.getNode("ch").receive({ payload: {}, to: "old@example.com" });
+  await sleep(200);
+  assert.deepEqual(errors, ["msg.to has no email address."]);
+  assert.equal(server.requests.length, 0);
 });
 
 const [TITLE, MESSAGE, EMAIL] = SECRETS;

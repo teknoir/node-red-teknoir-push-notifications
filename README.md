@@ -19,7 +19,7 @@ Needs Node-RED 4.0 or newer and Node 18 or newer.
 | Name | Optional. Shown under the node. |
 | Title | Required, up to 80 characters. A text, a message property or a JSONata expression. |
 | Message | Up to 200 characters. Default: `msg.payload`. Text, numbers and booleans work. Objects, arrays and buffers are an error. Empty means no message. |
-| To | Email addresses separated by commas, at most 20. Empty means everyone in the teamspace. |
+| To | **Everyone in the teamspace** (default), **Addresses** (email addresses separated by commas, at most 20), or a message property such as `msg.to`. |
 | Link | A page on the Teknoir site that opens when the notification is clicked, for example `/robots`. Must start with a single `/`. Empty opens the home page. |
 | Interval | Seconds, 0 to 86400. After a notification is sent, messages in the next N seconds are dropped without an error. 0 turns it off. Default 60. |
 | Replace the previous one | A new notification from this node replaces its earlier one. |
@@ -31,7 +31,7 @@ Long titles and messages are shortened by Teknoir, not by the node.
 In:
 
 - `msg.payload`: the message text, unless you choose another property.
-- `msg.to`: addresses as a string with commas or as an array. Used when the To field is empty. A `msg.to` that is there but empty (`""`, `null`, `undefined`, `[]`) is an error, so a lookup that finds nobody never notifies everyone. Leave it out to notify everyone.
+- `msg.to`: addresses as a string with commas or as an array. Used when To is set to `msg.` A missing or empty value is an error, so a lookup that finds nobody never notifies everyone.
 - `msg.link`: a path such as `/robots`. Used when the Link field is empty.
 
 Out:
@@ -39,7 +39,7 @@ Out:
 - `msg.notification.recipients`: how many people got it. 0 means nobody has notifications turned on.
 - `msg.notification.truncated`: true when Teknoir shortened the text.
 
-Errors go to a catch node. The node status shows what happened ("sent to 3 people", "held back until 14:02:10 UTC", "too many, try again in 1 min", "not allowed here", "notifications are off", "could not send", "not valid", "no title"). Nothing is sent when the title, message, addresses or link are not valid. After a failed send the node waits 10 seconds, whatever the interval, and when Teknoir answers "too many" it waits as long as Teknoir asks. Messages that arrive during a wait, or while a notification is being sent, are dropped.
+Errors go to a catch node. The node status shows what happened ("sent to 3 people", "held back until 14:02:10 UTC", "too many, held back until 14:06:00 UTC", "not allowed here", "notifications are off", "could not send", "not valid", "no title"). Nothing is sent when the title, message, addresses or link are not valid. After a failed send the node waits 10 seconds, whatever the interval, and when Teknoir answers "too many" it waits as long as Teknoir asks. Messages that arrive during a wait, or while a notification is being sent, are dropped.
 
 The node never writes the title, the message or an address to the log.
 

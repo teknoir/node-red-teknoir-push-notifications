@@ -1,11 +1,13 @@
 "use strict";
 
+const { createHash } = require("node:crypto");
 const { sendNotification } = require("./client");
 
 const DEFAULT_URL = "http://backstage-api.teknoir-system.svc.cluster.local/api/device/notify";
 const DEFAULT_INTERVAL = 60;
 const MAX_INTERVAL = 86400;
 const MAX_RECIPIENTS = 20;
+const MAX_EMAIL = 254;
 const MAX_TITLE = 80;
 const MAX_MESSAGE = 200;
 const MAX_LINK = 200;
@@ -79,19 +81,12 @@ function isUnset(v) {
   return v === undefined || v === null || (typeof v === "string" && v.trim() === "");
 }
 
-// The field wins over msg.to. Everyone in the teamspace (undefined) is only for
-// an empty field and no msg.to at all. A msg.to that is there but empty, even
-// undefined, is an error: a lookup that finds nobody never notifies everyone.
-function parseRecipients(field, msg) {
-  const fromField = !isUnset(field);
-  if (!fromField && !("to" in msg)) return undefined;
-  const source = fromField ? "The To field" : "msg.to";
-
+function parseRecipients(value, source) {
   const seen = new Set();
-  for (const entry of splitList(fromField ? field : msg.to ?? "", source)) {
+  for (const entry of splitList(value ?? "", source)) {
     const email = entry.trim().toLowerCase();
     if (!email) continue;
-    if (!EMAIL.test(email)) throw new InputError(`${source} has an entry that is not an email address.`);
+    if (email.length > MAX_EMAIL || !EMAIL.test(email)) throw new InputError(`${source} has an entry that is not an email address.`);
     seen.add(email);
   }
   if (seen.size === 0) throw new InputError(`${source} has no email address.`);
@@ -113,8 +108,9 @@ function parseLink(field, msgLink) {
   return link;
 }
 
+// Hashed: an id inside nested subflows is longer than a tag may be.
 function replaceTag(nodeId) {
-  return ("node-" + String(nodeId).replace(/[^a-z0-9-]/g, "")).slice(0, 40);
+  return `node-${createHash("sha256").update(String(nodeId)).digest("hex").slice(0, 32)}`;
 }
 
 function sentStatus(recipients) {
@@ -125,7 +121,7 @@ function sentStatus(recipients) {
 
 module.exports = function (RED) {
   function evaluate(value, type, node, msg) {
-    if (type !== "str" && isUnset(value)) return Promise.resolve(undefined);
+    if (isUnset(value)) return Promise.resolve(undefined);
     return new Promise((resolve, reject) => {
       RED.util.evaluateNodeProperty(value, type, node, msg, (err, result) => (err ? reject(err) : resolve(result)));
     });
@@ -150,9 +146,12 @@ module.exports = function (RED) {
 
     let closed = false;
     let busy = false;
-    let holdUntil = 0;
+    // Why messages are held back: the interval, a failed call, or Teknoir's
+    // "too many". The status of the last two stays, because it says why.
+    let quietUntil = 0;
+    let pauseUntil = 0;
+    let limitUntil = 0;
     let holdStatusShown = false;
-    let failurePause = false;
     let holdTimer;
 
     function setStatus(status) {
@@ -175,13 +174,29 @@ module.exports = function (RED) {
     }
 
     function isHeld() {
-      return Date.now() < holdUntil || (interval > 0 && busy);
+      return Date.now() < Math.max(quietUntil, pauseUntil, limitUntil) || (interval > 0 && busy);
     }
 
-    // After a failure the red status stays: it says why nothing is sent.
     function holdBack() {
-      if (Date.now() < holdUntil && !failurePause) {
-        showHold({ fill: "yellow", shape: "ring", text: `held back until ${clock(holdUntil)}` }, holdUntil);
+      const now = Date.now();
+      if (now < quietUntil && now >= Math.max(pauseUntil, limitUntil)) {
+        showHold({ fill: "yellow", shape: "ring", text: `held back until ${clock(quietUntil)}` }, quietUntil);
+      }
+    }
+
+    // "Everyone" is only ever a choice in the editor, never what is left when
+    // addresses are missing: Node-RED's Change node deletes msg.to when its
+    // lookup finds nothing.
+    async function recipients(msg) {
+      switch (config.toType) {
+        case "all":
+          return undefined;
+        case "str":
+          return parseRecipients(config.to, "The To field");
+        case "msg":
+          return parseRecipients(await evaluateField("list of addresses", config.to, "msg", node, msg), `msg.${config.to}`);
+        default:
+          throw new InputError("Choose who gets the notification in the To field.");
       }
     }
 
@@ -193,7 +208,7 @@ module.exports = function (RED) {
       const body = { title: parseTitle(rawTitle) };
       const message = parseMessage(rawMessage);
       if (message) body.message = message;
-      const to = parseRecipients(config.to, msg);
+      const to = await recipients(msg);
       if (to) body.to = to;
       const link = parseLink(config.link, msg.link);
       if (link) body.link = link;
@@ -203,14 +218,14 @@ module.exports = function (RED) {
 
     function failed(err) {
       if (err instanceof InputError) return setStatus({ fill: "red", shape: "ring", text: err.statusText });
-      failurePause = err.code !== "rate_limited";
-      if (failurePause) {
-        holdUntil = Math.max(holdUntil, Date.now() + FAILURE_PAUSE_MS);
-        return setStatus({ fill: "red", shape: "ring", text: CLIENT_STATUS[err.code] || "could not send" });
+      if (err.code === "rate_limited") {
+        limitUntil = Math.max(limitUntil, Date.now() + err.retryAfterSeconds * 1000);
+        return showHold({ fill: "yellow", shape: "ring", text: `too many, held back until ${clock(limitUntil)}` }, limitUntil);
       }
-      holdUntil = Math.max(holdUntil, Date.now() + err.retryAfterSeconds * 1000);
-      const minutes = Math.ceil((holdUntil - Date.now()) / 60000);
-      showHold({ fill: "yellow", shape: "ring", text: `too many, try again in ${minutes} min` }, holdUntil);
+      pauseUntil = Date.now() + FAILURE_PAUSE_MS;
+      if (Date.now() >= limitUntil) {
+        setStatus({ fill: "red", shape: "ring", text: CLIENT_STATUS[err.code] || "could not send" });
+      }
     }
 
     async function handle(msg) {
@@ -245,9 +260,9 @@ module.exports = function (RED) {
       // An answer that arrives after a redeploy belongs to a node that is gone.
       if (closed) return;
       if (result) {
-        failurePause = false;
-        if (interval > 0) holdUntil = Math.max(holdUntil, Date.now() + interval * 1000);
-        setStatus(sentStatus(result.recipients));
+        pauseUntil = 0;
+        if (interval > 0) quietUntil = Date.now() + interval * 1000;
+        if (Date.now() >= limitUntil) setStatus(sentStatus(result.recipients));
         msg.notification = { recipients: result.recipients, truncated: result.truncated };
         send(msg);
       }

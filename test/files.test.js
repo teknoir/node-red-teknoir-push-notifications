@@ -67,13 +67,13 @@ test("the editor validates title, addresses, link and interval", () => {
   assert.equal(ok("title", "   "), false);
   assert.equal(ok("title", ""), false);
 
-  assert.equal(ok("to", ""), true);
-  assert.equal(ok("to", "a@b.co, c@d.io"), true);
-  assert.equal(ok("to", "a@b.co, nope"), false);
-  assert.equal(ok("to", " ,, "), false);
+  const str = { toType: "str" };
+  assert.equal(ok("to", "", { toType: "all" }), true);
+  assert.equal(ok("to", "a@b.co, c@d.io", str), true);
+  for (const bad of ["", " ,, ", "a@b.co, nope", `${"a".repeat(250)}@b.co`]) assert.equal(ok("to", bad, str), false, bad);
   const many = (n) => Array.from({ length: n }, (_, k) => `u${k}@x.io`).join(",");
-  assert.equal(ok("to", many(20)), true);
-  assert.equal(ok("to", many(21)), false);
+  assert.equal(ok("to", many(20), str), true);
+  assert.equal(ok("to", many(21), str), false);
 
   assert.equal(ok("link", ""), true);
   assert.equal(ok("link", "/robots"), true);
