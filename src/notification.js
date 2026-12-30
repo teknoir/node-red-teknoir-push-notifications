@@ -100,12 +100,26 @@ function parseLink(field, msgLink) {
   let link = typeof field === "string" ? field.trim() : "";
   if (!link && typeof msgLink === "string") link = msgLink.trim();
   if (!link) return undefined;
-  if (!link.startsWith("/") || link.startsWith("//") || link.startsWith("/\\")) {
-    throw new InputError("The link must be a path on the Teknoir site that starts with a single /, for example /robots.");
+  const notPath = "The link must be a path on the Teknoir site that starts with a single /, for example /robots.";
+  if (!link.startsWith("/") || link.startsWith("//") || link.includes("\\")) throw new InputError(notPath);
+  // Sent as a browser writes it, so a space or a letter with an accent works. The rest are Teknoir's own rules: it
+  // counts the length the same way, and looks at the path decoded twice.
+  let path;
+  let spellings;
+  try {
+    const url = new URL(link, "https://teknoir.invalid");
+    path = `${url.pathname}${url.search}${url.hash}`;
+    const once = decodeURIComponent(url.pathname);
+    spellings = [url.pathname, once, decodeURIComponent(once)];
+  } catch {
+    throw new InputError("The link has a % that is not part of an escape such as %20.");
   }
-  if (/^\/(api|oauth2)([/?#]|$)/i.test(link)) throw new InputError("The link must open a page, not /api or /oauth2.");
-  if (link.length > MAX_LINK) throw new InputError(`The link is longer than ${MAX_LINK} characters.`);
-  return link;
+  if (spellings.some((p) => p.startsWith("//"))) throw new InputError(notPath);
+  if (spellings.some((p) => /^\/(api|oauth2)(\/|$)/i.test(p))) throw new InputError("The link must open a page, not /api or /oauth2.");
+  if (path.length > MAX_LINK) {
+    throw new InputError(`The link is longer than ${MAX_LINK} characters. Spaces and letters outside a-z count as three or more.`);
+  }
+  return path;
 }
 
 // Hashed: an id inside nested subflows is longer than a tag may be.

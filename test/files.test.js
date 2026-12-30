@@ -33,7 +33,7 @@ function loadEditorDefinition() {
     nodes: { registerType: (type, def) => (registered = { type, def }) },
     validators: { typedInput: () => () => true },
   };
-  vm.runInNewContext(script, { RED, $: jq });
+  vm.runInNewContext(script, { RED, $: jq, URL });
   return { html, ...registered };
 }
 
@@ -83,7 +83,8 @@ test("the editor validates title, addresses, link and interval", () => {
   assert.equal(ok("link", "robots"), false);
   assert.equal(ok("link", " /robots "), true);
   assert.equal(ok("link", null), true);
-  for (const bad of ["//evil.example", "/\\evil.example", "/api/x", "/OAuth2/x", `/${"x".repeat(200)}`]) {
+  assert.equal(ok("link", "/robots/lab 1"), true);
+  for (const bad of ["//evil.example", "/\\evil.example", "/api/x", "/x/../api/y", "/x/..//y", "/OAuth2/x", "/robots/100%", "/robots/100%25", `/${"x".repeat(200)}`, `/${"\xe9".repeat(40)}`]) {
     assert.equal(ok("link", bad), false, bad);
   }
 

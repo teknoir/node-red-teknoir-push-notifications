@@ -44,9 +44,20 @@
         validate: function (v, opt) {
           var link = (v || "").trim();
           if (!link) return true;
-          if (!/^\/(?![/\\])/.test(link)) return opt ? "Start with a single /, for example /robots" : false;
-          if (/^\/(api|oauth2)([/?#]|$)/i.test(link)) return opt ? "Link to a page, not /api or /oauth2" : false;
-          return link.length <= 200 || (opt ? "Use at most 200 characters" : false);
+          var notPath = opt ? "Start with a single /, for example /robots" : false;
+          if (!/^\/(?!\/)/.test(link) || link.includes("\\")) return notPath;
+          var path, spellings;
+          try {
+            var url = new URL(link, "https://teknoir.invalid");
+            path = url.pathname + url.search + url.hash;
+            var once = decodeURIComponent(url.pathname);
+            spellings = [url.pathname, once, decodeURIComponent(once)];
+          } catch (e) {
+            return opt ? "Use % only in an escape such as %20" : false;
+          }
+          if (spellings.some(function (p) { return p.indexOf("//") === 0; })) return notPath;
+          if (spellings.some(function (p) { return /^\/(api|oauth2)(\/|$)/i.test(p); })) return opt ? "Link to a page, not /api or /oauth2" : false;
+          return path.length <= 200 || (opt ? "Use at most 200 characters" : false);
         },
       },
       interval: {

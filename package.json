@@ -1,6 +1,6 @@
 {
   "name": "node-red-teknoir-push-notifications",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Send a browser notification to people in your Teknoir teamspace",
   "scripts": {
     "test": "node --test test/*.test.js"
