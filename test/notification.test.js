@@ -293,13 +293,22 @@ test("link: msg.link is used when the field is empty", async () => {
   assert.equal(server.requests[0].json.link, "/robots/a?b=1");
 });
 
+test("link: spaces and accents are sent the way a browser writes them", async () => {
+  await setup();
+  await deliver({ payload: "x", link: "/robots/lab 1?q=caf\xe9#a b" });
+  assert.equal(server.requests[0].json.link, "/robots/lab%201?q=caf%C3%A9#a%20b");
+});
+
 test("link: a msg.link that is not a string is ignored", async () => {
   await setup();
   await deliver({ payload: "x", link: { a: 1 } });
   assert.equal("link" in server.requests[0].json, false);
 });
 
-for (const link of ["robots", "//evil.example", "https://evil.example", "/\\evil.example", "/api/x", "/OAuth2?x", `/${"x".repeat(200)}`]) {
+const badLinks = ["robots", "//evil.example", "https://evil.example", "/\\evil.example", "/api/x", "/OAuth2?x", `/${"x".repeat(200)}`];
+// Refused by Teknoir although they look fine as written.
+badLinks.push("/x/../api/y", "/%61pi/x", "/%2561pi/x", "/x/..//y", "/robots/100%", "/robots/100%25", "/ro\tbots", "/robots/1\n/robots/2", "/\t/evil.example/x", `/${"\xe9".repeat(40)}`);
+for (const link of badLinks) {
   test(`link: ${JSON.stringify(link)} is an error and no call`, async () => {
     await setup();
     const err = await deliver({ payload: "x", link });

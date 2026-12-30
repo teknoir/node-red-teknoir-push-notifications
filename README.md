@@ -7,7 +7,7 @@ Add the node, set a title and deploy. By default it sends the text in `msg.paylo
 ## Install
 
 ```
-npm install --no-audit --no-update-notifier --no-fund --save --save-prefix=~ --production --engine-strict node-red-teknoir-push-notifications@teknoir/node-red-teknoir-push-notifications#0.1.0
+npm install --no-audit --no-update-notifier --no-fund --save --save-prefix=~ --production --engine-strict node-red-teknoir-push-notifications@teknoir/node-red-teknoir-push-notifications#0.1.1
 ```
 
 Needs Node-RED 4.0 or newer and Node 18 or newer.
