@@ -46,6 +46,7 @@
           if (!link) return true;
           var notPath = opt ? "Start with a single /, for example /robots" : false;
           if (!/^\/(?!\/)/.test(link) || link.includes("\\")) return notPath;
+          if (/[\x00-\x1f\x7f-\x9f]/.test(link)) return opt ? "Remove the tab or line break" : false;
           var path, spellings;
           try {
             var url = new URL(link, "https://teknoir.invalid");
@@ -53,11 +54,11 @@
             var once = decodeURIComponent(url.pathname);
             spellings = [url.pathname, once, decodeURIComponent(once)];
           } catch (e) {
-            return opt ? "Use % only in an escape such as %20" : false;
+            return opt ? "Use % only in escapes such as %20" : false;
           }
           if (spellings.some(function (p) { return p.indexOf("//") === 0; })) return notPath;
           if (spellings.some(function (p) { return /^\/(api|oauth2)(\/|$)/i.test(p); })) return opt ? "Link to a page, not /api or /oauth2" : false;
-          return path.length <= 200 || (opt ? "Use at most 200 characters" : false);
+          return path.length <= 200 || (opt ? "Use at most 200 characters (a space or a special character counts as three or more)" : false);
         },
       },
       interval: {

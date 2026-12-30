@@ -307,7 +307,7 @@ test("link: a msg.link that is not a string is ignored", async () => {
 
 const badLinks = ["robots", "//evil.example", "https://evil.example", "/\\evil.example", "/api/x", "/OAuth2?x", `/${"x".repeat(200)}`];
 // Refused by Teknoir although they look fine as written.
-badLinks.push("/x/../api/y", "/%61pi/x", "/%2561pi/x", "/x/..//y", "/robots/100%", "/robots/100%25", `/${"\xe9".repeat(40)}`);
+badLinks.push("/x/../api/y", "/%61pi/x", "/%2561pi/x", "/x/..//y", "/robots/100%", "/robots/100%25", "/ro\tbots", "/robots/1\n/robots/2", "/\t/evil.example/x", `/${"\xe9".repeat(40)}`);
 for (const link of badLinks) {
   test(`link: ${JSON.stringify(link)} is an error and no call`, async () => {
     await setup();

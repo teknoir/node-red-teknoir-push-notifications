@@ -84,7 +84,7 @@ test("the editor validates title, addresses, link and interval", () => {
   assert.equal(ok("link", " /robots "), true);
   assert.equal(ok("link", null), true);
   assert.equal(ok("link", "/robots/lab 1"), true);
-  for (const bad of ["//evil.example", "/\\evil.example", "/api/x", "/x/../api/y", "/x/..//y", "/OAuth2/x", "/robots/100%", "/robots/100%25", `/${"x".repeat(200)}`, `/${"\xe9".repeat(40)}`]) {
+  for (const bad of ["//evil.example", "/\\evil.example", "/api/x", "/x/../api/y", "/x/..//y", "/OAuth2/x", "/robots/100%", "/robots/100%25", "/ro\tbots", "/\n/evil.example/x", `/${"x".repeat(200)}`, `/${"\xe9".repeat(40)}`]) {
     assert.equal(ok("link", bad), false, bad);
   }
 
